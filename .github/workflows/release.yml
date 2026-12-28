@@ -1,0 +1,58 @@
+name: 构建与发布
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 构建油猴脚本
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建
+        run: node build/build-userscript.cjs
+
+      - name: 校验产物
+        run: |
+          node build/build-userscript.cjs --check
+          node tests/test-build.cjs
+          node tests/test-quiz-only.cjs
+
+      - name: 读取版本
+        id: ver
+        run: |
+          VERSION=$(grep -m1 '^// @version' userscript/chaoxing-auto-helper.meta.js | awk '{print $3}')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaoxing-auto-helper-${{ steps.ver.outputs.version }}
+          path: |
+            userscript/chaoxing-auto-helper.user.js
+            userscript/chaoxing-auto-helper.meta.js
+          retention-days: 90
+
+      - name: 创建 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: v${{ steps.ver.outputs.version }}
+          tag_name: ${{ github.ref_name }}
+          files: |
+            userscript/chaoxing-auto-helper.user.js
+            userscript/chaoxing-auto-helper.meta.js
+          body: |
+            ## 安装
+            脚本猫 / 篡改猴安装 `chaoxing-auto-helper.user.js`，旧版升级需手动粘贴一次以写入 `@updateURL`，之后刷新学习通页面。
+
+            ## 使用
+            把 `<<<题号>>>` 块格式答案贴进面板 → 点「▶ 开始作答」→ 核对一致率 → 自行提交。
+            详见 [README](https://github.com/${{ github.repository }}#readme) 与 [答案标准格式.md](https://github.com/${{ github.repository }}/blob/main/答案标准格式.md)。
