@@ -132,7 +132,7 @@
       if (av === '2') return 'fill';
       if (av === '3') return 'judge';
     }
-    // 手机端章节测验（/work/phone/work，BZM 选择器移植）
+    // 手机端章节测验（/work/phone/work）
     if (qEl) {
       if (qEl.querySelector('.answerList.singleChoice li')) return 'single';
       if (qEl.querySelector('.answerList.multiChoice li')) return 'multi';
