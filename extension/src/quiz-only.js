@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通自动学习助手
 // @namespace    https://github.com/GitHubjunjun/chaoxing-auto-helper
-// @version      2.1.8
+// @version      2.1.9
 // @description  学习通作业/章节测验手动答案填涂（含 iframe 内测验）：点「开始作答」或 CS.start() 才执行；逐题核对报一致率；支持严格 <<<题号>>> 块答案解析、含图 Markdown 导出；不自动运行、不自动提交、无答题 API
 // @author       ljj
 // @license      MIT
@@ -167,59 +167,73 @@
     return m ? (m[1] || m[2]).toUpperCase() : '';
   }
 
-  /** 学习通反爬字体解密（内嵌 Typr + md5 + 字形表，全本地无网络请求） */
+  /** 学习通反爬字体还原：解析内嵌 WOFF → 字形路径哈希查表 → 逐文本节点替换 */
+  let _fontCache = null;
   async function decryptSecretFont(doc) {
     const root = doc || document;
-    const T = (typeof Typr !== 'undefined' ? Typr : (typeof window !== 'undefined' && window.Typr));
-    const md5Fn = (typeof md5 !== 'undefined' ? md5 : (typeof window !== 'undefined' && window.md5));
+    const T = (typeof Typr !== 'undefined' ? Typr : window.Typr);
+    const md5Fn = (typeof md5 !== 'undefined' ? md5 : window.md5);
     const table = (typeof __CS_FONT_TABLE !== 'undefined' ? __CS_FONT_TABLE : null);
     if (!T || !T.U || !md5Fn || !table) return 0;
-    const els = [...root.querySelectorAll('.font-cxsecret')];
-    if (!els.length) return 0;
+    if (!root.querySelectorAll('.font-cxsecret').length) return 0;
+
+    // 从 @font-face 样式中取 WOFF base64
     let b64 = '';
     for (const st of root.querySelectorAll('style')) {
-      const txt = st.textContent || '';
-      if (!txt.includes('font-cxsecret')) continue;
-      const m = txt.match(/base64,([\w\W]+?)['")]/) || txt.match(/base64,([\w\W]+)/);
-      if (m && m[1]) { b64 = m[1].split("'")[0]; break; }
+      const css = st.textContent || '';
+      if (!css.includes('font-cxsecret')) continue;
+      const hit = css.match(/base64,\s*([A-Za-z0-9+/=]+)/);
+      if (hit) { b64 = hit[1]; break; }
     }
     if (!b64) return 0;
+
     try {
-      const bin = atob(b64);
-      const buf = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-      const parsed = T.parse(buf);
-      if (!parsed || !parsed.length) return 0;
-      const font = parsed[0];
+      // 同一字体只解析一次
+      if (!_fontCache || _fontCache.key !== b64) {
+        const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        const parsed = T.parse(bytes);
+        if (!parsed || !parsed.length) return 0;
+        _fontCache = { key: b64, font: parsed[0] };
+      }
+      const font = _fontCache.font;
+
+      // 收集密文码位，按字形轮廓哈希建映射
       const codes = new Set();
-      for (const el of els) {
-        const html = el.innerHTML || '';
-        for (let i = 0; i < html.length; i++) {
-          const c = html.charCodeAt(i);
-          if (c >= 19968 && c <= 40869) codes.add(c);
+      for (const el of root.querySelectorAll('.font-cxsecret')) {
+        for (const ch of el.textContent || '') {
+          const cp = ch.codePointAt(0);
+          if (cp >= 0x4E00 && cp <= 0x9FA5) codes.add(cp);
         }
       }
-      const map = {};
-      for (const code of codes) {
-        const glyph = T.U.codeToGlyph(font, code);
-        if (!glyph) continue;
-        const path = T.U.glyphToPath(font, glyph);
-        if (!path) continue;
-        const hash = md5Fn(JSON.stringify(path));
-        if (!hash) continue;
-        const real = table[hash.slice(24)];
-        if (real != null) map[code] = real;
+      const dict = new Map();
+      for (const cp of codes) {
+        const glyph = T.U.codeToGlyph(font, cp);
+        const outline = glyph && T.U.glyphToPath(font, glyph);
+        if (!outline) continue;
+        const digest = md5Fn(JSON.stringify(outline));
+        const real = digest && table[digest.slice(-8)];
+        if (real != null) dict.set(String.fromCodePoint(cp), String.fromCodePoint(real));
       }
-      if (!Object.keys(map).length) return 0;
-      for (const el of els) {
-        let html = el.innerHTML || '';
-        for (const code in map) {
-          html = html.split(String.fromCharCode(Number(code))).join(String.fromCharCode(map[code]));
+      if (!dict.size) return 0;
+
+      // 逐文本节点原地替换，避免重写 innerHTML 破坏节点与事件
+      let replaced = 0;
+      for (const el of root.querySelectorAll('.font-cxsecret')) {
+        for (const node of [...el.childNodes]) {
+          if (node.nodeType !== 3) continue;
+          const oldText = node.nodeValue || '';
+          let next = '';
+          for (const ch of oldText) {
+            const real = dict.get(ch);
+            if (real) { next += real; replaced++; }
+            else next += ch;
+          }
+          if (next !== oldText) node.nodeValue = next;
         }
-        if (html !== el.innerHTML) { el.innerHTML = html; el.classList.remove('font-cxsecret'); }
+        el.classList.remove('font-cxsecret');
       }
-      log('字体解密完成，还原 ' + Object.keys(map).length + ' 个字符');
-      return Object.keys(map).length;
+      log('字体解密完成，还原 ' + dict.size + ' 种字符 / ' + replaced + ' 处');
+      return replaced;
     } catch (e) { log('字体解密失败', e?.message); return 0; }
   }
 
@@ -601,7 +615,7 @@
     let msg = '✅ 已填写 ' + filled + '/' + report.length + ' 题 · 核对一致率 ' + accuracy + '% (' + verified + '/' + checked.length + ')';
     if (skipped) msg += ' · 跳过 ' + skipped + ' 题';
     if (bad.length) msg += ' · 未通过：第' + bad.slice(0, 10).join('、') + '题';
-    msg += ' · 未自动提交 · v2.1.8';
+    msg += ' · 未自动提交 · v2.1.9';
     setStatus(msg);
     log('填写结果', report, { accuracy });
     return { ok: true, filled, skipped, total: report.length, verified, checked: checked.length, accuracy, unsafe: bad.length, report };
@@ -1074,7 +1088,7 @@
   }
 
   function boot() {
-    try { document.documentElement.setAttribute('data-cs-ver', '2.1.8'); } catch { /* ignore */ }
+    try { document.documentElement.setAttribute('data-cs-ver', '2.1.9'); } catch { /* ignore */ }
     // 首次使用默认「覆盖原答案」，不读历史残留的关闭状态
     if (store.get('csForceSet', false) !== true) store.set('csForce', true);
     if (IS_TOP) {
@@ -1093,6 +1107,7 @@
 
   window.CS = {
     start,
+    decryptFont: decryptSecretFont,
     extract: extractQuestions,
     exportMd: exportMarkdown,
     scrape: scrapeQuiz,

@@ -212,7 +212,7 @@ function makeSandbox(opts = {}) {
   s3.sb.document.querySelectorAll = sel => sel === '.TiMu' ? [rootDom.querySelectorAll('.TiMu')[0]] : [];
   s3.sb.document.getElementById = s2.sb.document.getElementById;
   await s3.sb.window.CS.start({ answers: '<<<1>>>\nC', force: true });
-  check('子帧写入 cs_status', !!(s3.ss.cs_status && JSON.parse(s3.ss.cs_status).text.includes('v2.1.8')));
+  check('子帧写入 cs_status', !!(s3.ss.cs_status && JSON.parse(s3.ss.cs_status).text.includes('v2.1.9')));
 
   console.log('\n=== 5. 导出 Markdown 与内联图片 ===');
   const docRoot = new N('div', 'doc');
@@ -240,6 +240,23 @@ function makeSandbox(opts = {}) {
   check('导出试卷标题自动获取', capturedTitle === '微观经济学 6-1 章节测验', capturedTitle);
   check('图片内联在原文位置', (md.match(/!\[图\d+\]\(data:image\/png;base64,AAAA\)/g) || []).length === 2 &&
     md.indexOf('公式 ') < md.indexOf('![图1]') && md.indexOf('当 ') < md.indexOf('![图2]'));
+
+  console.log('\n=== 6. 反爬字体解密（文本节点原地替换） ===');
+  const s5 = makeSandbox();
+  const secret = { nodeType: 3, nodeValue: '慌要总产量减少' };
+  const secretEl = { childNodes: [secret], get textContent() { return this.childNodes.map(n => n.nodeValue || n.textContent || '').join(''); }, classList: { remove: () => { secretEl.cleared = true; } } };
+  const styleEl = { textContent: "@font-face{font-family:font-cxsecret;src:url(data:font/woff;base64,AAAA)}" };
+  s5.sb.document.querySelectorAll = sel => sel === '.font-cxsecret' ? [secretEl] : sel === 'style' ? [styleEl] : [];
+  s5.sb.Typr = {
+    parse: () => [{ fake: 1 }],
+    U: { codeToGlyph: (f, cp) => cp, glyphToPath: (f, g) => ({ p: g }) }
+  };
+  const digest = '00000000000000000000000000025235';  // 内嵌字形表真实键
+  const targetCp = '慌'.codePointAt(0);
+  s5.sb.md5 = str => JSON.parse(str).p === targetCp ? digest : '00000000000000000000000099999999';
+  const realChar = String.fromCodePoint(35158);
+  const replaced = await s5.sb.window.CS.decryptFont();
+  check('文本节点替换且保留结构', replaced === 1 && secret.nodeValue === realChar + '要总产量减少' && secretEl.cleared);
 
   console.log('\n============================================');
   console.log('  结果：' + pass + ' 通过，' + fail + ' 失败');
