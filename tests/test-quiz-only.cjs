@@ -55,7 +55,7 @@ class N {
       for (const s of sel.split(',')) for (const n of this.querySelectorAll(s)) if (!out.includes(n)) out.push(n);
       return out;
     }
-    const parts = sel.trim().split(/\s+/);
+    const parts = sel.trim().replace(/\s*>\s*/g, ' ').split(/\s+/);
     const target = parts[parts.length - 1];
     return this.descendants().filter(n => {
       if (!N.match(n, target)) return false;
@@ -212,7 +212,7 @@ function makeSandbox(opts = {}) {
   s3.sb.document.querySelectorAll = sel => sel === '.TiMu' ? [rootDom.querySelectorAll('.TiMu')[0]] : [];
   s3.sb.document.getElementById = s2.sb.document.getElementById;
   await s3.sb.window.CS.start({ answers: '<<<1>>>\nC', force: true });
-  check('子帧写入 cs_status', !!(s3.ss.cs_status && JSON.parse(s3.ss.cs_status).text.includes('v2.1.9')));
+  check('子帧写入 cs_status', !!(s3.ss.cs_status && JSON.parse(s3.ss.cs_status).text.includes('v2.2.0')));
 
   console.log('\n=== 5. 导出 Markdown 与内联图片 ===');
   const docRoot = new N('div', 'doc');
@@ -257,6 +257,35 @@ function makeSandbox(opts = {}) {
   const realChar = String.fromCodePoint(35158);
   const replaced = await s5.sb.window.CS.decryptFont();
   check('文本节点替换且保留结构', replaced === 1 && secret.nodeValue === realChar + '要总产量减少' && secretEl.cleared);
+
+  console.log('\n=== 7. 已提交作业详情页导出（原题+选项+正确答案） ===');
+  const viewRoot = new N('div', 'view');
+  const viewTitle = link(viewRoot, new N('h2', '导论'));
+  const vb = link(viewRoot, new N('div', '')); vb.className = 'aiAreaContent';
+  const vh = link(vb, new N('h3', '1. (单选题)马克思主义从创立人上说是（）。（）')); vh.className = 'mark_name';
+  const vq = link(vh, new N('span', '马克思主义从创立人上说是（）。（）')); vq.className = 'qtContent';
+  const vul = link(vb, new N('ul', '')); vul.className = 'mark_letter qtDetail';
+  ['A. 学说一', 'B. 学说二', 'C. 科学理论体系', 'D. 共产主义学说'].forEach(t => {
+    const li = link(vul, new N('li', t)); li.className = 'workTextWrap';
+  });
+  const vans = link(vb, new N('span', 'C')); vans.className = 'rightAnswerContent';
+  const vana = link(vb, new N('span', 'P2')); vana.className = 'qtAnalysis';
+  const s6 = makeSandbox();
+  s6.sb.document.querySelectorAll = sel => sel === '.aiAreaContent' ? [vb] : sel === 'h2' ? [viewTitle] : [];
+  const vs = s6.sb.window.CS.scrape();
+  check('详情页抓到题干/选项/正确答案', vs.questions.length === 1 && vs.questions[0].options.length === 4 &&
+    vs.questions[0].rightAnswer === 'C' && vs.questions[0].analysis === 'P2');
+  let viewMd = '';
+  s6.sb.sessionStorage.removeItem = k => { if (k === 'cs_export_title') viewMd = s6.ss.cs_export_title || ''; delete s6.ss[k]; };
+  s6.sb.window.CS.exportMd();
+  for (let i = 0; i < 10; i++) { for (const fn of s6.intervals) fn(); await new Promise(r => setTimeout(r, 100)); }
+  const vkeys = Object.keys(s6.ss).filter(k => k.startsWith('cs_export_res_'));
+  const mdOut = vkeys.sort().map(k => s6.ss[k]).join('\n\n');
+  const akeys = Object.keys(s6.ss).filter(k => k.startsWith('cs_export_ans_'));
+  const ansOut = akeys.sort().map(k => s6.ss[k]).join('\n');
+  check('导出含原题/选项/正确答案/解析', mdOut.includes('马克思主义从创立人上说是') &&
+    mdOut.includes('- C. 科学理论体系') && mdOut.includes('**正确答案**：C') && mdOut.includes('> 答案解析：P2'));
+  check('附标准答案块', ansOut === '<<<1>>>\nC');
 
   console.log('\n============================================');
   console.log('  结果：' + pass + ' 通过，' + fail + ' 失败');

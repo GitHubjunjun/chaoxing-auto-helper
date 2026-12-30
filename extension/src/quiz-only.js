@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通自动学习助手
 // @namespace    https://github.com/GitHubjunjun/chaoxing-auto-helper
-// @version      2.1.9
+// @version      2.2.0
 // @description  学习通作业/章节测验手动答案填涂（含 iframe 内测验）：点「开始作答」或 CS.start() 才执行；逐题核对报一致率；支持严格 <<<题号>>> 块答案解析、含图 Markdown 导出；不自动运行、不自动提交、无答题 API
 // @author       ljj
 // @license      MIT
@@ -108,7 +108,7 @@
    * ============================================================ */
 
   function hasQuiz() {
-    return ['.TiMu', '.questionLi', '.mark_item', '.singleQuesId', '.Py-mian1', '.zquestions']
+    return ['.TiMu', '.questionLi', '.mark_item', '.singleQuesId', '.Py-mian1', '.zquestions', '.aiAreaContent']
       .some(s => qAll(s).length > 0);
   }
 
@@ -240,7 +240,8 @@
   function scrapeQuiz() {
     const cand = [
       qAll('.questionLi'), qAll('.singleQuesId'), qAll('.TiMu'),
-      qAll('.zquestions .Py-mian1'), qAll('.Py-mian1')
+      qAll('.zquestions .Py-mian1'), qAll('.Py-mian1'),
+      qAll('.aiAreaContent')   // 已提交作业详情页
     ];
     const boxes = cand.reduce((best, cur) => cur.length > best.length ? cur : best, []);
     if (!boxes.length) return { ok: false, questions: [] };
@@ -260,10 +261,12 @@
       const titleEl = b.querySelector('.Zy_TItle .font-cxsecret')
                    || b.querySelector('.Zy_TItle .fontLabel')
                    || b.querySelector('.Zy_TItle')
+                   || b.querySelector('.mark_name .qtContent')
                    || b.querySelector('.mark_name')
                    || b.querySelector('.Py-m1-title');
       const rawTitle = (titleEl?.innerText || '').replace(/\s+/g, ' ').trim();
       const typeText = (b.querySelector('.newZy_TItle')?.innerText || '').trim()
+                    || b.querySelector('h3.mark_name')?.innerText || ''
                     || b.getAttribute('typename') || '';
       const type = judgeType(typeText + ' ' + rawTitle, b);
 
@@ -292,6 +295,18 @@
             letter: type === 'judge' ? (vp === 'true' ? '对' : '错') : letter,
             text: txt, qid: li.getAttribute('qid') || qid,
             checked: isOptChecked(li), el: li
+          });
+        }
+      }
+
+      // 已提交作业详情页：ul.mark_letter.qtDetail > li
+      if (!options.length) {
+        for (const li of b.querySelectorAll('ul.mark_letter.qtDetail > li')) {
+          const txt = (li.innerText || '').replace(/\s+/g, ' ').trim();
+          const letter = optionLetterFromText(txt);
+          options.push({
+            value: letter, letter, text: txt, qid: '',
+            checked: false, el: li
           });
         }
       }
@@ -348,7 +363,13 @@
       const blankCount = +(b.querySelector('input[name^="tiankongsize"]')?.value
         || b.querySelectorAll('.blankItemDiv, .blankList2 input').length || 0);
 
-      questions.push({ index: i + 1, num, type, qtype: firstLi?.getAttribute('qtype') || '', qid, title: rawTitle, titleEl, options, fillAreas, blankCount, el: b });
+      const rightAnswer = (b.querySelector('.rightAnswerContent')?.innerText || '').trim();
+      const studentAnswer = (b.querySelector('.stuAnswerContent')?.innerText || '').trim();
+      const analysis = (b.querySelector('.qtAnalysis')?.innerText || '').trim();
+
+      questions.push({ index: i + 1, num, type, qtype: firstLi?.getAttribute('qtype') || '', qid,
+        title: rawTitle, titleEl, options, fillAreas, blankCount,
+        rightAnswer, studentAnswer, analysis, el: b });
     }
     return { ok: true, questions };
   }
@@ -615,7 +636,7 @@
     let msg = '✅ 已填写 ' + filled + '/' + report.length + ' 题 · 核对一致率 ' + accuracy + '% (' + verified + '/' + checked.length + ')';
     if (skipped) msg += ' · 跳过 ' + skipped + ' 题';
     if (bad.length) msg += ' · 未通过：第' + bad.slice(0, 10).join('、') + '题';
-    msg += ' · 未自动提交 · v2.1.9';
+    msg += ' · 未自动提交 · v2.2.0';
     setStatus(msg);
     log('填写结果', report, { accuracy });
     return { ok: true, filled, skipped, total: report.length, verified, checked: checked.length, accuracy, unsafe: bad.length, report };
@@ -696,13 +717,21 @@
 
   const TYPE_NAME = { single: '单选题', multi: '多选题', judge: '判断题', fill: '填空题' };
 
+  /** 选项文字若自带 "A. " 前缀，去掉避免与导出字母重复 */
+  function stripOptionLetter(text, letter) {
+    if (!letter) return text;
+    return String(text || '').replace(new RegExp('^' + letter + '\\s*[.、．）)\\s:：]+', 'i'), '').trim();
+  }
+
   function formatQuestions(questions) {
     return questions.map(q => {
       const type = TYPE_NAME[q.type] || '题目';
       const lines = [q.num + '.[' + type + '] ' + q.title];
-      if (q.type === 'judge') lines.push('A. 对', 'B. 错');
-      else if (q.type === 'fill') lines.push('（' + (q.blankCount || 1) + ' 空）');
-      else for (const o of q.options) lines.push((o.letter || o.value || '') + '. ' + o.text);
+      if (q.type === 'judge' && !q.options.length) lines.push('A. 对', 'B. 错');
+      else if (q.type === 'fill' && !q.options.length) lines.push('（' + (q.blankCount || 1) + ' 空）');
+      else for (const o of q.options) lines.push((o.letter || o.value || '') + '. ' + stripOptionLetter(o.text, o.letter));
+      if (q.rightAnswer) lines.push('正确答案：' + q.rightAnswer);
+      if (q.analysis) lines.push('答案解析：' + q.analysis);
       return lines.join('\n');
     }).join('\n\n');
   }
@@ -831,22 +860,23 @@
   async function buildMarkdown(questions, doc) {
     const ctx = { count: 0, cache: {} };
     const blocks = [];
+    const answers = [];
     for (const q of questions) {
       const title = (await nodeToMd(q.titleEl || q.el, ctx, doc)).replace(/[ \t]+/g, ' ').trim();
       const lines = ['### ' + q.num + '. [' + (TYPE_NAME[q.type] || '题目') + ']', '', title || q.title, ''];
-      if (q.type === 'judge') {
-        lines.push('- A. 对', '- B. 错');
-      } else if (q.type === 'fill') {
-        lines.push('（' + (q.blankCount || 1) + ' 空）');
-      } else {
+      if (q.options.length) {
         for (const o of q.options) {
           const text = (await nodeToMd(o.el, ctx, doc)).replace(/[ \t]+/g, ' ').trim();
-          lines.push('- ' + (o.letter || o.value || '') + '. ' + (text || o.text));
+          lines.push('- ' + (o.letter || o.value || '') + '. ' + stripOptionLetter(text || o.text, o.letter));
         }
-      }
+      } else if (q.type === 'judge') lines.push('- A. 对', '- B. 错');
+      else if (q.type === 'fill') lines.push('（' + (q.blankCount || 1) + ' 空）');
+      if (q.rightAnswer) lines.push('', '**正确答案**：' + q.rightAnswer);
+      if (q.analysis) lines.push('> 答案解析：' + q.analysis);
+      if (q.rightAnswer) answers.push('<<<' + q.num + '>>>\n' + q.rightAnswer);
       blocks.push(lines.join('\n'));
     }
-    return { body: blocks.join('\n\n'), images: ctx.count };
+    return { body: blocks.join('\n\n'), answers: answers.join('\n'), images: ctx.count };
   }
 
   function safeFileName(s) {
@@ -893,15 +923,17 @@
     let lastChange = t0, lastCount = -1;
     if (exportTimer) clearInterval(exportTimer);
     exportTimer = setInterval(async () => {
-      let chunks = [], title = '学习通题目';
+      let chunks = [], answerChunks = [], title = '学习通题目';
       try {
-        const keys = [];
+        const keys = [], ansKeys = [];
         for (let i = 0; i < sessionStorage.length; i++) {
           const k = sessionStorage.key(i);
           if (k && k.startsWith('cs_export_res_' + sig + '_')) keys.push(k);
+          if (k && k.startsWith('cs_export_ans_' + sig + '_')) ansKeys.push(k);
         }
-        keys.sort();
+        keys.sort(); ansKeys.sort();
         chunks = keys.map(k => sessionStorage.getItem(k) || '').filter(Boolean);
+        answerChunks = ansKeys.map(k => sessionStorage.getItem(k) || '').filter(Boolean);
         title = sessionStorage.getItem('cs_export_title') || title;
       } catch { /* ignore */ }
       if (chunks.length !== lastCount) { lastCount = chunks.length; lastChange = Date.now(); }
@@ -909,7 +941,9 @@
         clearInterval(exportTimer); exportTimer = null;
         const now = new Date();
         const stamp = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0') + ' ' + String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-        const md = '# ' + title + '\n\n> 提取时间：' + stamp + '\n\n' + chunks.join('\n\n') + '\n';
+        const answers = answerChunks.join('\n');
+        const ansSection = answers ? '\n\n---\n\n## 标准答案（<<<题号>>> 块格式）\n\n' + answers + '\n' : '';
+        const md = '# ' + title + '\n\n> 提取时间：' + stamp + '\n\n' + chunks.join('\n\n') + ansSection + '\n';
         const box = document.querySelector('#cs-extract-out');
         if (box) { box.value = md; box.style.display = 'block'; }
         const msg = await saveMarkdown(title, md);
@@ -940,11 +974,13 @@
       const doc = scraped.questions[0].el.ownerDocument || document;
       const t = quizTitle(doc);
       try { if (IS_TOP) sessionStorage.setItem('cs_export_title', t); } catch { /* ignore */ }
-      const { body } = await buildMarkdown(scraped.questions, doc);
+      const { body, answers } = await buildMarkdown(scraped.questions, doc);
       try {
         const seq = (parseInt(sessionStorage.getItem('cs_export_seq') || '0', 10) || 0) + 1;
+        const tag = String(seq).padStart(3, '0');
         sessionStorage.setItem('cs_export_seq', String(seq));
-        sessionStorage.setItem('cs_export_res_' + cmd.sig + '_' + String(seq).padStart(3, '0'), body);
+        sessionStorage.setItem('cs_export_res_' + cmd.sig + '_' + tag, body);
+        if (answers) sessionStorage.setItem('cs_export_ans_' + cmd.sig + '_' + tag, answers);
         sessionStorage.setItem(key, '1');
       } catch { /* ignore */ }
     }, 300);
@@ -1088,7 +1124,7 @@
   }
 
   function boot() {
-    try { document.documentElement.setAttribute('data-cs-ver', '2.1.9'); } catch { /* ignore */ }
+    try { document.documentElement.setAttribute('data-cs-ver', '2.2.0'); } catch { /* ignore */ }
     // 首次使用默认「覆盖原答案」，不读历史残留的关闭状态
     if (store.get('csForceSet', false) !== true) store.set('csForce', true);
     if (IS_TOP) {
